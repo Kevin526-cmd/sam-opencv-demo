@@ -34,10 +34,10 @@ Key ideas from the paper:
 
 | Prompt | Result | What it shows |
 |---|---|---|
-| `"paper bag"` | ![paper bag](results/sam3_result.png) | One text prompt finds all 4 bags |
+| `"paper bag"` | ![paper bag](results/result_paper_bag.png) | One text prompt finds all 4 bags |
 | `"grape"` | ![grape](results/result_grape.png) | Each grape is segmented separately, even when they overlap |
 | `"red grape"` vs `"purple grape"` | ![red grape](results/result_red_grape.png) ![purple grape](results/result_purple_grape.png) | An adjective changes which instances are selected |
-| `"dog"` (not in the image) | ![dog](results/result_dog.png) | The presence head returns 0 objects instead of guessing |
+| `"person"` (not in the image) | ![person](results/result_person.png) | The presence head returns 0 objects instead of guessing |
 
 Video tracking: see `results/` for the tracked videos (`sam3_<prompt>.mp4`).
 
