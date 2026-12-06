@@ -1,0 +1,21 @@
+# Model weights and Hugging Face cache (never commit these)
+*.pt
+*.pth
+*.safetensors
+hf_cache/
+.cache/
+
+# Secrets
+.env
+*token*
+
+# Official SAM 3 repo (clone it separately)
+sam3/
+
+# Python
+__pycache__/
+*.pyc
+
+# Large or raw media (keep only the small results you want to show)
+*.mov
+data/
