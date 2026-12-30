@@ -238,4 +238,4 @@ Both scripts add their measured numbers to `image_metrics.csv` / `video_metrics.
 
 SAM 3 is developed by Meta. All credit for the model, training data, and official code goes to the authors. This repo only adds OpenCV demo scripts on top of the official release.
 
-Dog and parking lot photos: [Pexels](https://www.pexels.com), by the users guvo59, atomlaborblog and wendywei. Soccer video: [Mixkit](https://mixkit.co). The original media files are not included, only our results.
+Dog and parking lot photos: [Pexels](https://www.pexels.com), by the users guvo59, atomlaborblog and wendywei. Fruit photo and night street video: also Pexels. Soccer video: [Mixkit](https://mixkit.co). The original media files are not included, only our results.
