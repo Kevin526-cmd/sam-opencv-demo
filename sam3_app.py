@@ -24,14 +24,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 import torch
+from PIL import Image, ImageOps
 
 import sam3_image_demo as image_demo
 import sam3_video_demo as video_demo
 from sam3_video_demo import OOM_HELP, DemoError, safe_name
 
-TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".bmp": "image/bmp",
+TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg", ".png": "image/png", ".bmp": "image/bmp",
          ".webp": "image/webp", ".mp4": "video/mp4", ".mov": "video/quicktime",
          ".avi": "video/x-msvideo", ".mkv": "video/x-matroska", ".webm": "video/webm"}
+CONVERT = {".avif", ".gif", ".tif", ".tiff"}     # photos saved as JPEG on upload
+ACCEPT = {k: ",".join(e for e, m in TYPES.items() if m.startswith(k)) for k in ("image", "video")}
+ACCEPT["image"] += "," + ",".join(sorted(CONVERT))
 MAX_UPLOAD = 500 * 1024**2
 
 
@@ -174,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlparse(self.path).path
         if path == "/":
-            self._send(PAGE.encode(), "text/html; charset=utf-8")
+            self._send(PAGE.replace("__ACCEPT__", json.dumps(ACCEPT)).encode(), "text/html; charset=utf-8")
         elif path == "/api/status":
             self._json(self.worker.status)
         elif path == "/api/samples":
@@ -210,23 +214,37 @@ class Handler(BaseHTTPRequestHandler):
         except ConnectionError:
             self.close_connection = True        # the browser stopped loading; normal for video
 
+    def _upload(self, name, length):
+        ext = os.path.splitext(name)[1].lower()
+        ok = (kind_of(name) or ext in CONVERT) and 0 < length <= MAX_UPLOAD
+        os.makedirs(self.uploads, exist_ok=True)
+        stored = os.path.join(self.uploads, f"{time.time_ns()}{ext}") if ok else os.devnull
+        # Always read the whole body. If we answer and close too early, the browser
+        # only sees a broken connection and cannot show our error message.
+        with open(stored, "wb") as f:
+            while length > 0 and (chunk := self.rfile.read(min(length, 1 << 20))):
+                f.write(chunk)
+                length -= len(chunk)
+        if not ok:
+            return self._json(dict(error=f"{ext or 'This file type'} is not supported. Use a photo (jpg, png, "
+                                         "webp, avif) or a video (mp4, mov) up to 500 MB."), 400)
+        if ext in CONVERT:
+            jpg = os.path.splitext(stored)[0] + ".jpg"
+            try:
+                with Image.open(stored) as im:
+                    ImageOps.exif_transpose(im).convert("RGB").save(jpg, quality=95)
+            except (OSError, ValueError, Image.DecompressionBombError):
+                return self._json(dict(error="Cannot read this photo. Save it as jpg or png and try again."), 400)
+            stored = jpg
+        return self._json(dict(url="/upload/" + os.path.basename(stored)))
+
     def do_POST(self):
         if not self._local():
             return
         url = urlparse(self.path)
         length = int(self.headers.get("Content-Length") or 0)
         if url.path == "/api/upload":
-            name = os.path.basename(parse_qs(url.query).get("name", [""])[0])
-            if not kind_of(name) or not 0 < length <= MAX_UPLOAD:
-                self.close_connection = True
-                return self._json(dict(error="Unsupported file. Use a photo (jpg, png) or a video "
-                                             "(mp4, mov) up to 500 MB."), 400)
-            stored = f"{time.time_ns()}{os.path.splitext(name)[1].lower()}"
-            with open(os.path.join(self.uploads, stored), "wb") as f:
-                while length > 0 and (chunk := self.rfile.read(min(length, 1 << 20))):
-                    f.write(chunk)
-                    length -= len(chunk)
-            return self._json(dict(url="/upload/" + stored))
+            return self._upload(os.path.basename(parse_qs(url.query).get("name", [""])[0]), length)
         if url.path == "/api/run":
             try:
                 req = json.loads(self.rfile.read(min(length, 10000)))
@@ -297,6 +315,7 @@ figcaption{font-weight:600;font-size:22px;margin-bottom:8px}
 </main><script>
 const $=id=>document.getElementById(id);let samples=[],busy=false;
 const tabs={image:{file:null,name:"",prompt:"",msg:null,result:null},video:{file:null,name:"",prompt:"",msg:null,result:null}};
+const ACCEPT=__ACCEPT__;
 let tab="image";
 function el(t,p={},...kids){const e=Object.assign(document.createElement(t),p);e.append(...kids);return e}
 function media(kind,url,auto){
@@ -315,13 +334,14 @@ function showLeft(){const t=tabs[tab];$("left").replaceChildren(t.file?media(tab
 function select(k){tabs[tab].prompt=$("prompt").value;tab=k;const t=tabs[k];
   for(const n of ["image","video"])$("tab-"+n).setAttribute("aria-selected",n===k);
   document.querySelectorAll(".v").forEach(e=>e.hidden=k!=="video");
-  $("flabel").textContent=k==="image"?"Photo":"Video";$("file").accept=k+"/*";$("file").value="";$("prompt").value=t.prompt;
+  $("flabel").textContent=k==="image"?"Photo":"Video";$("file").accept=ACCEPT[k];$("file").value="";$("prompt").value=t.prompt;
   const s=samples.filter(x=>x.kind===k);$("sbox").hidden=!s.length;
   $("sample").replaceChildren(el("option",{value:"",textContent:"Select…"}),...s.map(x=>el("option",{value:x.name,textContent:x.name})));
   $("sample").value=t.file&&t.file.startsWith("/sample/")?t.name:"";showLeft();showRight();showMsg()}
 function setFile(k,url,name){Object.assign(tabs[k],{file:url,name,result:null,msg:null});if(k===tab){showLeft();showRight();showMsg()}}
 function fail(k,text){tabs[k].msg={error:true,text};if(k===tab)showMsg()}
 $("file").onchange=async()=>{const f=$("file").files[0],k=tab;if(!f)return;
+  try{await f.slice(0,1).arrayBuffer()}catch{return fail(k,"Cannot open this file. Copy it to a folder on this computer first.")}
   try{const r=await fetch("/api/upload?name="+encodeURIComponent(f.name),{method:"POST",body:f}),d=await r.json();
     if(r.ok){setFile(k,d.url,f.name);$("sample").value=""}else fail(k,d.error)}
   catch{fail(k,"Upload failed. Is the program still running in the terminal?")}};
