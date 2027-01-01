@@ -30,10 +30,17 @@ import sam3_image_demo as image_demo
 import sam3_video_demo as video_demo
 from sam3_video_demo import OOM_HELP, DemoError, safe_name
 
+try:                                # optional: iPhone photos (pip install pillow-heif)
+    from pillow_heif import register_heif_opener
+    register_heif_opener()
+    HEIC = {".heic", ".heif"}
+except ImportError:
+    HEIC = set()
+
 TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg", ".png": "image/png", ".bmp": "image/bmp",
          ".webp": "image/webp", ".mp4": "video/mp4", ".mov": "video/quicktime",
          ".avi": "video/x-msvideo", ".mkv": "video/x-matroska", ".webm": "video/webm"}
-CONVERT = {".avif", ".gif", ".tif", ".tiff"}     # photos saved as JPEG on upload
+CONVERT = {".avif", ".gif", ".tif", ".tiff"} | HEIC     # photos saved as JPEG on upload
 ACCEPT = {k: ",".join(e for e, m in TYPES.items() if m.startswith(k)) for k in ("image", "video")}
 ACCEPT["image"] += "," + ",".join(sorted(CONVERT))
 MAX_UPLOAD = 500 * 1024**2
@@ -151,6 +158,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Host") in hosts and (origin is None or urlparse(origin).netloc in hosts):
             return True
         self.close_connection = True
+        self._log("blocked", "Host", self.headers.get("Host"), "Origin", origin)
         self._json(dict(error="forbidden"), 403)
         return False
 
@@ -214,7 +222,25 @@ class Handler(BaseHTTPRequestHandler):
         except ConnectionError:
             self.close_connection = True        # the browser stopped loading; normal for video
 
+    def _log(self, *parts):
+        """Add a line to app_log.txt (file type and size only, no file names)."""
+        try:
+            with open(os.path.join(self.out_dir, "app_log.txt"), "a", encoding="utf-8") as f:
+                f.write(" | ".join([time.strftime("%Y-%m-%d %H:%M:%S"), *map(str, parts)]) + "\n")
+        except OSError:
+            pass
+
     def _upload(self, name, length):
+        start = (os.path.splitext(name)[1].lower() or "no extension", f"{length} bytes")
+        self._log("upload started", *start)
+        try:
+            self._receive(name, length)
+            self._log("upload answered", *start)
+        except Exception as e:
+            self._log("upload crashed", *start, type(e).__name__, e)
+            raise
+
+    def _receive(self, name, length):
         ext = os.path.splitext(name)[1].lower()
         ok = (kind_of(name) or ext in CONVERT) and 0 < length <= MAX_UPLOAD
         os.makedirs(self.uploads, exist_ok=True)
@@ -226,14 +252,16 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(chunk)
                 length -= len(chunk)
         if not ok:
+            self._log("not supported", ext)
             return self._json(dict(error=f"{ext or 'This file type'} is not supported. Use a photo (jpg, png, "
-                                         "webp, avif) or a video (mp4, mov) up to 500 MB."), 400)
+                                         f"webp, avif{', heic' if HEIC else ''}) or a video (mp4, mov) up to 500 MB."), 400)
         if ext in CONVERT:
             jpg = os.path.splitext(stored)[0] + ".jpg"
             try:
                 with Image.open(stored) as im:
                     ImageOps.exif_transpose(im).convert("RGB").save(jpg, quality=95)
-            except (OSError, ValueError, Image.DecompressionBombError):
+            except (OSError, ValueError, Image.DecompressionBombError) as e:
+                self._log("cannot decode", ext, type(e).__name__)
                 return self._json(dict(error="Cannot read this photo. Save it as jpg or png and try again."), 400)
             stored = jpg
         return self._json(dict(url="/upload/" + os.path.basename(stored)))
@@ -341,10 +369,10 @@ function select(k){tabs[tab].prompt=$("prompt").value;tab=k;const t=tabs[k];
 function setFile(k,url,name){Object.assign(tabs[k],{file:url,name,result:null,msg:null});if(k===tab){showLeft();showRight();showMsg()}}
 function fail(k,text){tabs[k].msg={error:true,text};if(k===tab)showMsg()}
 $("file").onchange=async()=>{const f=$("file").files[0],k=tab;if(!f)return;
-  try{await f.slice(0,1).arrayBuffer()}catch{return fail(k,"Cannot open this file. Copy it to a folder on this computer first.")}
+  try{await f.slice(0,1).arrayBuffer()}catch(e){return fail(k,`The browser cannot read this file (${e.name}). Copy it to a folder on this computer first.`)}
   try{const r=await fetch("/api/upload?name="+encodeURIComponent(f.name),{method:"POST",body:f}),d=await r.json();
     if(r.ok){setFile(k,d.url,f.name);$("sample").value=""}else fail(k,d.error)}
-  catch{fail(k,"Upload failed. Is the program still running in the terminal?")}};
+  catch(e){fail(k,`Upload failed (${e.name}: ${e.message}). Is the program still running in the terminal?`)}};
 $("sample").onchange=()=>{const n=$("sample").value;if(n)setFile(tab,"/sample/"+encodeURIComponent(n),n)};
 $("prompt").onkeydown=e=>{if(e.key==="Enter"&&!busy)$("run").click()};
 $("run").onclick=async()=>{const k=tab,t=tabs[k],prompt=$("prompt").value.trim();
@@ -367,6 +395,13 @@ fetch("/api/samples").then(r=>r.json()).then(s=>{samples=s;select(tab)});select(
 </script></body></html>"""
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows the default (True) lets a second copy share the port without an
+    # error, and the browser may then still talk to the old copy.
+    allow_reuse_address = os.name != "nt"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--samples", default=None, help="folder with photos / videos to offer in the page")
@@ -380,10 +415,10 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
 
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+        server = Server(("127.0.0.1", args.port), Handler)
     except OSError:
-        raise SystemExit(f"[error] Port {args.port} is in use. Try --port {args.port + 1}")
-    server.daemon_threads = True
+        raise SystemExit(f"[error] The demo is already running (port {args.port} is in use). Press Ctrl+C in its "
+                         f"PowerShell window first, or add --port {args.port + 1}")
     Handler.out_dir, Handler.samples, Handler.port = args.out_dir, args.samples, args.port
     Handler.uploads = tempfile.mkdtemp(prefix="sam3_uploads_")
     Handler.worker = Worker(args.out_dir)

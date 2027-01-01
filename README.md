@@ -178,7 +178,7 @@ Run these from inside the `sam3` folder. The first run downloads the weights. Re
 ```bash
 python sam3_app.py --samples path/to/folder
 ```
-Opens http://127.0.0.1:7860. Choose a photo or video, type a prompt, press Run. `--samples` is optional and lists the files of a folder in the page. No extra packages are needed. Only one model is loaded at a time, so the first run after switching tabs takes about 20-30 s longer.
+Opens http://127.0.0.1:7860. Choose a photo or video, type a prompt, press Run. `--samples` is optional and lists the files of a folder in the page. No extra packages are needed, except for iPhone HEIC photos: `pip install pillow-heif` (optional). Only one model is loaded at a time, so the first run after switching tabs takes about 20-30 s longer.
 
 ![demo page](results/app_page.jpg)
 
